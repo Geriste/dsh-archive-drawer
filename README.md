@@ -32,6 +32,7 @@ profile 的 `package.json` 里加一行依赖、再把包名写进 bundles：
 | 多选批量 | 勾一批会话，一次批量生成总结 / 恢复 / 删总结文件 / 删对话 |
 | 打开总结文件夹 | 调系统文件管理器打开对应目录 |
 | 彻底删除 | 会话目录进回收站，可手动捞回 |
+| 连工作文件一起删 | 删归档对话时三选一：文件保留 / 只删这个对话产出的文件 / 连项目目录一起删，都走回收站 |
 
 ## 删除是怎么走的
 
@@ -51,6 +52,32 @@ profile 的 `package.json` 里加一行依赖、再把包名写进 bundles：
 | 会话正在跑 | 不问了 | 直接拒掉，提示先停掉 |
 
 总结文件不会跟着对话一起删，它是个独立的动作。列在面板里的行，都是当前还真实存在的归档会话。
+
+### 工作文件怎么跟着删
+
+删除弹窗里多一组三选一（默认「文件保留」，选它时一个文件都不动）：
+
+| 选项 | 干什么 |
+| --- | --- |
+| 文件保留 | 只删对话记录，工作区里的文件原封不动 |
+| 连工作文件一起删（N 个 / X MB） | 只搬走能证明是这个对话产出的文件，同目录里别人的东西不碰 |
+| 连项目目录一起删（N 个目录 / X MB） | 把上面这些文件所在的项目子目录整个算上，脚本生成的中间件、图片、日志一并搬走 |
+
+弹窗里给的数量和体积都是宿主办算的实时清单，不是估的；批量删除同理，给的是选中这批的总数。取证失败（读不到会话事件、算不出工作目录）时整个删除会中止，不会出现「勾了删文件却没删干净」。
+
+文件清单是宿主办算的，规则写死在 `collectWorkFiles()` 里，只有两条证据来源，都要落在会话自己的工作目录（会话头的 `cwd`）里：
+
+| 证据 | 来源 | 说明 |
+| --- | --- | --- |
+| 强：这个对话写入的文件 | `tool/call` 里 `write` / `edit` 类工具的参数 `file_path` | 记的是「谁写的」，唯一可靠 |
+| 强：这个对话交付的文件 | `deliverables/presented` 事件的 `files[].path` | 交付物往往不是工具直接写的（比如脚本生成的 docx） |
+| 弱：这个对话生成的产物 | 上面两类文件所在的**项目子目录**里、mtime 不早于会话开始、且路径在这段对话记录里露过面的文件 | 捞脚本产物，范围限定在项目子目录内 |
+
+不做的三件事：不按工作区整目录删（一个工作区几十个对话共用）、不遍历工作区找「最近改过的」（会误伤别人的活）、不认工作目录之外的路径（记录里出现 `C:\Windows\...` 也一律丢掉，以点开头的目录同样跳过）。
+
+搬走时保持原工作目录内的相对路径，落在 `trash/<时间>-<sessionId>/workfiles/` 下，`meta.json` 里逐条记了 `originalPath`，要找回就照原样搬回去。搬完只清「因为这次搬走才变空」的目录，一路向上最多到工作目录之前。中途出错会把已搬的搬回去、会话目录也还原，不留一半在回收站一半在原地的残局。
+
+取证失败（读不到会话事件、算不出工作目录）时整个删除中止，什么都不动 —— 「勾了删文件但没删干净」比「删不掉」更糟。
 
 ### 为什么删掉的对话不会在侧边栏阴魂不散
 
@@ -101,6 +128,7 @@ switch (archivedFilter) {
 ├── trash/
 │   └── <时间>-<sessionId>/
 │       ├── session/            # 整个会话目录原封不动
+│       ├── workfiles/          # 该对话产生的工作文件（保持工作目录内的相对路径）
 │       └── meta.json
 └── state.json                  # 插件账本：见过的归档集合 + 删过的会话
 ```
@@ -158,7 +186,8 @@ dsh-archive-drawer/
 | POST | `/dsh-archive-drawer/api/summarize` | `{sessionId, force}` 生成一个；`{all:true}` 全部；`{sessionIds:[...], force}` 批量 |
 | GET | `/dsh-archive-drawer/api/doc?sessionId=` | 取总结 Markdown 原文 |
 | POST | `/dsh-archive-drawer/api/delete-doc` | `{sessionId}` 或 `{sessionIds:[...]}`，只删总结文件 |
-| POST | `/dsh-archive-drawer/api/delete` | `{sessionId, summarizeFirst?}` 或 `{sessionIds:[...], summarizeFirst?}`，彻底删除 |
+| POST | `/dsh-archive-drawer/api/delete` | `{sessionId, summarizeFirst?, scope?}` 或 `{sessionIds:[...], summarizeFirst?, scope?}`，彻底删除；`scope` 取 `none`（默认，文件保留）/ `files`（只删这个对话产出的文件）/ `dirs`（连项目子目录整删）。老的 `removeFiles: true` 等价于 `scope: 'files'` |
+| POST | `/dsh-archive-drawer/api/workfiles` | `{sessionId, wholeDirs?}` 或 `{sessionIds:[...], wholeDirs?}`（也接受 `?sessionId=`），只查不删，返回将删除的文件清单、项目目录清单、数量和总体积 |
 | POST | `/dsh-archive-drawer/api/reveal` | `{target: 'root' \| 'summaries' \| 'trash'}` 打开对应目录 |
 
 批量接口统一返回 `{ ok, results:[{sessionId, ok, ...}], done, failed }`。
